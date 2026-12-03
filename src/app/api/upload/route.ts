@@ -90,6 +90,9 @@ export async function POST(request: Request) {
       request,
 
       getSignedToken: async (pathname, clientPayload) => {
+        if (!pathname.startsWith("uploads/") || pathname.includes("..")) {
+          throw new Error("Invalid upload path.");
+        }
         let turnstileToken = "";
 
         try {
