@@ -1,10 +1,28 @@
 'use client';
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { uploadPresigned } from "@vercel/blob/client";
 import { UploadCloud, Captions, Languages, Download, Sparkles, Loader2, FileVideo, CheckCircle2 } from "lucide-react";
 
 type Segment = { start: number; end: number; text: string };
+type TurnstileOptions = {
+  sitekey: string;
+  theme?: "dark" | "light";
+  callback: (token: string) => void;
+  "expired-callback"?: () => void;
+  "error-callback"?: () => void;
+};
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (container: HTMLElement, options: TurnstileOptions) => string;
+      reset: (widgetId?: string) => void;
+      remove: (widgetId: string) => void;
+    };
+  }
+}
 
+const MAX_FILE_SIZE = 200 * 1024 * 1024;
 const languages = [
   { value: "Hindi", label: "Hindi" },
   { value: "Marathi", label: "Marathi" },
@@ -18,7 +36,7 @@ function stamp(seconds: number) {
   const m = Math.floor((ms % 3600000) / 60000);
   const s = Math.floor((ms % 60000) / 1000);
   const milli = ms % 1000;
-  return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")},${String(milli).padStart(3,"0")}`;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(milli).padStart(3, "0")}`;
 }
 
 export default function Home() {
@@ -28,31 +46,132 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+  const [siteKey, setSiteKey] = useState("");
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [progress, setProgress] = useState(0);
+  const [progressText, setProgressText] = useState("");
+  const captchaRef = useRef<HTMLDivElement>(null);
+  const widgetIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/upload", { cache: "no-store" })
+      .then(async response => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "CAPTCHA setup is unavailable.");
+        setSiteKey(data.siteKey);
+      })
+      .catch(reason => setError(reason instanceof Error ? reason.message : "Could not load CAPTCHA."));
+  }, []);
+
+  useEffect(() => {
+    if (!siteKey || !captchaRef.current) return;
+    const renderWidget = () => {
+      if (!window.turnstile || !captchaRef.current || widgetIdRef.current) return;
+      widgetIdRef.current = window.turnstile.render(captchaRef.current, {
+        sitekey: siteKey,
+        theme: "dark",
+        callback: token => setCaptchaToken(token),
+        "expired-callback": () => setCaptchaToken(""),
+        "error-callback": () => setCaptchaToken(""),
+      });
+    };
+
+    let script = document.querySelector<HTMLScriptElement>("script[data-caption-turnstile]");
+    if (!script) {
+      script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      script.dataset.captionTurnstile = "true";
+      script.onload = renderWidget;
+      document.head.appendChild(script);
+    } else {
+      script.addEventListener("load", renderWidget);
+      renderWidget();
+    }
+
+    return () => {
+      script?.removeEventListener("load", renderWidget);
+      if (widgetIdRef.current && window.turnstile) {
+        window.turnstile.remove(widgetIdRef.current);
+        widgetIdRef.current = null;
+      }
+    };
+  }, [siteKey]);
 
   async function generate() {
     if (!file) { setError("Please select a video or audio file first."); return; }
-    setBusy(true); setError(""); setDone(false); setSegments([]);
+    if (file.size > MAX_FILE_SIZE) { setError("File is larger than 200 MB. Please choose a smaller file."); return; }
+    if (!captchaToken) { setError("Please complete the CAPTCHA before uploading."); return; }
+
+    setBusy(true);
+    setError("");
+    setDone(false);
+    setSegments([]);
+    setProgress(0);
+    setProgressText("Preparing secure upload...");
+
     try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("language", language);
-      const response = await fetch("/api/captions", { method: "POST", body: form });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Caption generation failed.");
-      setSegments(data.segments || []);
-      setDone(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong.");
-    } finally { setBusy(false); }
+      const blob = await uploadPresigned(file.name, file, {
+        access: "private",
+        handleUploadUrl: "/api/upload",
+        clientPayload: JSON.stringify({ turnstileToken: captchaToken }),
+        multipart: true,
+        onUploadProgress: ({ percentage }) => {
+          setProgress(Math.min(50, Math.round(percentage / 2)));
+          setProgressText(`Uploading your file... ${Math.round(percentage)}%`);
+        },
+      });
+
+      setProgress(50);
+      setProgressText("Upload complete. Starting audio processing...");
+      const startResponse = await fetch("/api/captions/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blobUrl: blob.url, filename: file.name, language }),
+      });
+      const startData = await startResponse.json();
+      if (!startResponse.ok) throw new Error(startData.error || "Could not start caption processing.");
+
+      for (let attempt = 0; attempt < 600; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        const statusResponse = await fetch(`/api/captions/${encodeURIComponent(startData.jobId)}`, { cache: "no-store" });
+        const statusData = await statusResponse.json();
+        if (!statusResponse.ok) throw new Error(statusData.error || "Could not check processing status.");
+
+        setProgress(50 + Math.round((statusData.progress || 0) / 2));
+        setProgressText(statusData.message || "Processing your captions...");
+        if (statusData.status === "completed") {
+          setSegments(statusData.result?.segments || []);
+          setDone(true);
+          setProgress(100);
+          setProgressText("Your captions are ready.");
+          break;
+        }
+        if (statusData.status === "failed") {
+          throw new Error(statusData.error || "Caption processing failed.");
+        }
+        if (attempt === 599) throw new Error("Processing is taking longer than expected. Please try again later.");
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
+      setCaptchaToken("");
+      if (widgetIdRef.current && window.turnstile) window.turnstile.reset(widgetIdRef.current);
+    }
   }
 
   function download(kind: "srt" | "txt") {
     const content = kind === "srt"
-      ? segments.map((s, i) => `${i+1}\n${stamp(s.start)} --> ${stamp(s.end)}\n${s.text}`).join("\n\n")
+      ? segments.map((s, i) => `${i + 1}\n${stamp(s.start)} --> ${stamp(s.end)}\n${s.text}`).join("\n\n")
       : segments.map(s => s.text).join("\n");
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = `captionmitra.${kind}`; a.click();
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `captionmitra.${kind}`;
+    a.click();
     URL.revokeObjectURL(url);
   }
 
@@ -68,17 +187,19 @@ export default function Home() {
       <section className="workspace">
         <div className="sectionHead"><div><h2>Create captions</h2><p>Upload your video or audio and choose your output language.</p></div><div className="step">01 <span>/ 02</span></div></div>
         <label className="uploadBox">
-          <input type="file" accept="video/*,audio/*" onChange={e => {setFile(e.target.files?.[0] || null); setError(""); setDone(false);}}/>
+          <input type="file" accept="video/*,audio/*" onChange={e => {setFile(e.target.files?.[0] || null); setError(""); setDone(false); setProgress(0);}}/>
           <span className="uploadIcon"><UploadCloud size={27}/></span>
           <strong>{file ? file.name : "Choose a video or audio file"}</strong>
-          <small>{file ? `${(file.size / (1024*1024)).toFixed(1)} MB selected` : "MP4, MOV, MP3, WAV and more · Max 25 MB"}</small>
+          <small>{file ? `${(file.size / (1024 * 1024)).toFixed(1)} MB selected` : "MP4, MOV, MP3, WAV and more · Max 200 MB"}</small>
           <span className="browse">Browse files</span>
         </label>
         <div className="formRow">
           <label className="fieldLabel" htmlFor="language"><Languages size={16}/> OUTPUT LANGUAGE</label>
-          <select id="language" value={language} onChange={e => setLanguage(e.target.value)}>{languages.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}</select>
+          <select id="language" value={language} onChange={e => setLanguage(e.target.value)} disabled={busy}>{languages.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}</select>
         </div>
-        <button className="generate" onClick={generate} disabled={busy}>{busy ? <><Loader2 className="spin" size={18}/> Generating captions...</> : <><Sparkles size={18}/> Generate captions</>}</button>
+        <div className="captchaWrap"><div className="fieldLabel">SECURITY CHECK</div><div ref={captchaRef} className="captchaWidget"/></div>
+        <button className="generate" onClick={generate} disabled={busy || !siteKey}>{busy ? <><Loader2 className="spin" size={18}/> Working on your captions...</> : <><Sparkles size={18}/> Generate captions</>}</button>
+        {busy && <div className="progressWrap"><div className="progressTrack"><span style={{width: `${progress}%`}}/></div><small>{progressText} · {progress}%</small></div>}
         {error && <div className="error">{error}</div>}
         {done && <div className="success"><CheckCircle2 size={17}/> Captions generated. Review and edit the text below.</div>}
       </section>
