@@ -27,15 +27,6 @@ function isOurPrivateBlob(value: string) {
 }
 
 export async function POST(request: Request) {
-  const workerUrl = process.env.CAPTION_WORKER_URL?.replace(/\/$/, "");
-  const workerSecret = process.env.CAPTION_WORKER_SECRET;
-  if (!workerUrl || !workerSecret) {
-    return NextResponse.json(
-      { error: "Large-file processing worker is not connected yet. Your upload cannot be processed right now." },
-      { status: 503 }
-    );
-  }
-
   let blobUrl = "";
   try {
     const body = await request.json() as {
@@ -51,13 +42,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid private upload reference." }, { status: 400 });
     }
     if (!allowedLanguages.has(language)) {
-      return NextResponse.json({ error: "Unsupported output language." }, { status: 400 });
+      throw new Error("Unsupported output language.");
     }
 
     const metadata = await head(blobUrl, { access: "private" });
     if (metadata.size > MAX_FILE_SIZE) {
+      throw new Error("File is larger than 200 MB.");
+    }
+
+    const workerUrl = process.env.CAPTION_WORKER_URL?.replace(/\/$/, "");
+    const workerSecret = process.env.CAPTION_WORKER_SECRET;
+    if (!workerUrl || !workerSecret) {
       await del(blobUrl, { access: "private" }).catch(() => undefined);
-      return NextResponse.json({ error: "File is larger than 200 MB." }, { status: 413 });
+      return NextResponse.json(
+        { error: "Upload is ready, but the processing worker is not connected yet. The temporary upload has been deleted." },
+        { status: 503 }
+      );
     }
 
     const response = await fetch(`${workerUrl}/jobs`, {
@@ -80,6 +80,7 @@ export async function POST(request: Request) {
       await del(blobUrl, { access: "private" }).catch(() => undefined);
     }
     const message = error instanceof Error ? error.message : "Could not start processing.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    const status = message.includes("200 MB") ? 413 : 502;
+    return NextResponse.json({ error: message }, { status });
   }
 }
