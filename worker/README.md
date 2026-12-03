@@ -7,6 +7,7 @@ This service is intended to run on the user's own Ubuntu VPS, not inside a Verce
 - `CAPTION_WORKER_SECRET`: long random secret shared only with the Vercel app.
 - `OPENAI_API_KEY`: OpenAI API key.
 - `BLOB_READ_WRITE_TOKEN`: read access to the private CaptionMitra Blob store.
+- `APP_BASE_URL`: the HTTPS base URL of the CaptionMitra Vercel app; the worker calls its authenticated cleanup endpoint when a job finishes.
 - `JOB_DB_PATH`: optional SQLite path; Docker defaults to `/data/jobs.sqlite3`.
 
 ## Run with Docker
