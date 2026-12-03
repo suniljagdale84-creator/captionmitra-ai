@@ -25,7 +25,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid Blob reference." }, { status: 400 });
     }
 
-    await del(value, { access: "private" });
+    await del(value);
     return NextResponse.json({ deleted: true });
   } catch {
     // Cleanup is best-effort; an already deleted object is considered cleaned up.
