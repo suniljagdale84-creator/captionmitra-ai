@@ -45,7 +45,7 @@ export async function POST(request: Request) {
       throw new Error("Unsupported output language.");
     }
 
-    const metadata = await head(blobUrl, { access: "private" });
+    const metadata = await head(blobUrl);
     if (metadata.size > MAX_FILE_SIZE) {
       throw new Error("File is larger than 200 MB.");
     }
@@ -53,7 +53,7 @@ export async function POST(request: Request) {
     const workerUrl = process.env.CAPTION_WORKER_URL?.replace(/\/$/, "");
     const workerSecret = process.env.CAPTION_WORKER_SECRET;
     if (!workerUrl || !workerSecret) {
-      await del(blobUrl, { access: "private" }).catch(() => undefined);
+      await del(blobUrl).catch(() => undefined);
       return NextResponse.json(
         { error: "Upload is ready, but the processing worker is not connected yet. The temporary upload has been deleted." },
         { status: 503 }
@@ -77,7 +77,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ jobId: data.jobId, status: data.status }, { status: 202 });
   } catch (error) {
     if (blobUrl && isOurPrivateBlob(blobUrl)) {
-      await del(blobUrl, { access: "private" }).catch(() => undefined);
+      await del(blobUrl).catch(() => undefined);
     }
     const message = error instanceof Error ? error.message : "Could not start processing.";
     const status = message.includes("200 MB") ? 413 : 502;
