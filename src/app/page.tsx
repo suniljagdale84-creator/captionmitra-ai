@@ -112,7 +112,8 @@ export default function Home() {
     setProgressText("Preparing secure upload...");
 
     try {
-      const blob = await uploadPresigned(file.name, file, {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const blob = await uploadPresigned(`uploads/${crypto.randomUUID()}-${safeName}`, file, {
         access: "private",
         handleUploadUrl: "/api/upload",
         clientPayload: JSON.stringify({ turnstileToken: captchaToken }),
