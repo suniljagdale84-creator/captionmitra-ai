@@ -38,7 +38,7 @@ export async function GET(
         blob.protocol === "https:" &&
         blob.hostname === `${storeId}.private.blob.vercel-storage.com`
       ) {
-        await del(data.blobUrl, { access: "private" }).catch(() => undefined);
+        await del(data.blobUrl).catch(() => undefined);
       }
     }
 
