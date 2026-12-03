@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from contextlib import contextmanager
 from threading import Lock
 
 import requests
@@ -19,6 +20,7 @@ CHUNK_SECONDS = 600
 lock = Lock()
 
 
+@contextmanager
 def db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)
@@ -28,7 +30,11 @@ def db():
         message TEXT NOT NULL, result TEXT, error TEXT, blob_url TEXT NOT NULL
     )""")
     conn.commit()
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
 
 
 class JobRequest(BaseModel):
@@ -170,6 +176,18 @@ def process_job(job_id, blob_url, filename, language):
         if temp_dir:
             import shutil
             shutil.rmtree(temp_dir, ignore_errors=True)
+        app_base_url = os.getenv("APP_BASE_URL", "").rstrip("/")
+        worker_secret = os.getenv("CAPTION_WORKER_SECRET")
+        if app_base_url and worker_secret:
+            try:
+                requests.post(
+                    f"{app_base_url}/api/captions/cleanup",
+                    json={"blobUrl": blob_url},
+                    headers={"X-Worker-Key": worker_secret},
+                    timeout=20,
+                )
+            except requests.RequestException:
+                pass
 
 
 def authorize(provided):
