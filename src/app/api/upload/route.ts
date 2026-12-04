@@ -73,7 +73,14 @@ export async function GET() {
   }
 
   return NextResponse.json(
-    { siteKey },
+    {
+      siteKey,
+      configuration: {
+        turnstileSecretConfigured: Boolean(process.env.TURNSTILE_SECRET_KEY),
+        blobReadWriteTokenConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
+        blobWebhookPublicKeyConfigured: Boolean(process.env.BLOB_WEBHOOK_PUBLIC_KEY),
+      },
+    },
     {
       headers: {
         "Cache-Control": "no-store",
@@ -142,6 +149,8 @@ export async function POST(request: Request) {
       error instanceof Error
         ? error.message
         : "Upload authorization failed.";
+
+    console.error("[api/upload] Upload authorization failed:", message);
 
     return NextResponse.json(
       { error: message },
