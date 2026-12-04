@@ -10,7 +10,13 @@ const allowedLanguages = new Set(["Hindi", "Marathi", "Hinglish", "English"]);
 function isOurPrivateBlob(value: string) {
   try {
     const url = new URL(value);
-    const storeId = process.env.BLOB_STORE_ID?.replace(/^store_/, "");
+    const configuredStoreId = process.env.BLOB_STORE_ID;
+    const allowedHosts = configuredStoreId
+      ? new Set([
+          configuredStoreId,
+          configuredStoreId.replace(/^store_/, ""),
+        ].map((id) => `${id}.private.blob.vercel-storage.com`))
+      : new Set<string>();
     return (
       url.protocol === "https:" &&
       !url.username &&
@@ -18,8 +24,7 @@ function isOurPrivateBlob(value: string) {
       !url.port &&
       !url.search &&
       !url.hash &&
-      Boolean(storeId) &&
-      url.hostname === `${storeId}.private.blob.vercel-storage.com`
+      allowedHosts.has(url.hostname)
     );
   } catch {
     return false;
