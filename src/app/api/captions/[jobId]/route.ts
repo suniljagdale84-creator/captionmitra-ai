@@ -33,10 +33,16 @@ export async function GET(
 
     if (["completed", "failed"].includes(data.status) && typeof data.blobUrl === "string") {
       const blob = new URL(data.blobUrl);
-      const storeId = process.env.BLOB_STORE_ID?.replace(/^store_/, "");
+      const configuredStoreId = process.env.BLOB_STORE_ID;
+      const allowedHosts = configuredStoreId
+        ? new Set([
+            configuredStoreId,
+            configuredStoreId.replace(/^store_/, ""),
+          ].map((id) => `${id}.private.blob.vercel-storage.com`))
+        : new Set<string>();
       if (
         blob.protocol === "https:" &&
-        blob.hostname === `${storeId}.private.blob.vercel-storage.com`
+        allowedHosts.has(blob.hostname)
       ) {
         await del(data.blobUrl).catch(() => undefined);
       }
