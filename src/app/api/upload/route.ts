@@ -62,7 +62,7 @@ async function verifyTurnstile(token: string, request: Request) {
 
   return result.success === true;
 }
-export async function GET() {
+export async function GET(request: Request) {
   const siteKey = process.env.SITE_KEY;
 
   if (!siteKey) {
@@ -77,6 +77,8 @@ export async function GET() {
       siteKey,
       configuration: {
         turnstileSecretConfigured: Boolean(process.env.TURNSTILE_SECRET_KEY),
+        blobStoreIdConfigured: Boolean(process.env.BLOB_STORE_ID),
+        requestOidcTokenPresent: Boolean(request.headers.get("x-vercel-oidc-token")),
         blobReadWriteTokenConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
         blobWebhookPublicKeyConfigured: Boolean(process.env.BLOB_WEBHOOK_PUBLIC_KEY),
       },
