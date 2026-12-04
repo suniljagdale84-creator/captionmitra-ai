@@ -22,7 +22,6 @@ function isOurPrivateBlob(value: string) {
       !url.username &&
       !url.password &&
       !url.port &&
-      !url.search &&
       !url.hash &&
       allowedHosts.has(url.hostname)
     );
