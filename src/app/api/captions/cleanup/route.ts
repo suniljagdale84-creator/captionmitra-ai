@@ -14,10 +14,16 @@ export async function POST(request: Request) {
     const body = await request.json() as { blobUrl?: string };
     const value = String(body.blobUrl || "");
     const url = new URL(value);
-    const storeId = process.env.BLOB_STORE_ID?.replace(/^store_/, "");
+    const configuredStoreId = process.env.BLOB_STORE_ID;
+    const allowedHosts = configuredStoreId
+      ? new Set([
+          configuredStoreId,
+          configuredStoreId.replace(/^store_/, ""),
+        ].map((id) => `${id}.private.blob.vercel-storage.com`))
+      : new Set<string>();
     if (
       url.protocol !== "https:" ||
-      url.hostname !== `${storeId}.private.blob.vercel-storage.com` ||
+      !allowedHosts.has(url.hostname) ||
       url.username ||
       url.password ||
       url.port
