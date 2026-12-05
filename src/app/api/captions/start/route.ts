@@ -7,27 +7,43 @@ export const maxDuration = 30;
 const MAX_FILE_SIZE = 200 * 1024 * 1024;
 const allowedLanguages = new Set(["Hindi", "Marathi", "Hinglish", "English"]);
 
-function isOurPrivateBlob(value: string) {
+function inspectPrivateBlob(value: string) {
+  const configuredStoreId = process.env.BLOB_STORE_ID || "";
+  const expectedHosts = configuredStoreId
+    ? [
+        configuredStoreId,
+        configuredStoreId.replace(/^store_/, ""),
+      ].map((id) => `${id}.private.blob.vercel-storage.com`)
+    : [];
+
   try {
     const url = new URL(value);
-    const configuredStoreId = process.env.BLOB_STORE_ID;
-    const allowedHosts = configuredStoreId
-      ? new Set([
-          configuredStoreId,
-          configuredStoreId.replace(/^store_/, ""),
-        ].map((id) => `${id}.private.blob.vercel-storage.com`))
-      : new Set<string>();
-    return (
+    const valid =
       url.protocol === "https:" &&
       !url.username &&
       !url.password &&
       !url.port &&
       !url.hash &&
-      allowedHosts.has(url.hostname)
-    );
+      expectedHosts.includes(url.hostname);
+
+    return {
+      valid,
+      receivedHost: url.hostname,
+      expectedHosts,
+      storeIdConfigured: Boolean(configuredStoreId),
+    };
   } catch {
-    return false;
+    return {
+      valid: false,
+      receivedHost: "unparseable-url",
+      expectedHosts,
+      storeIdConfigured: Boolean(configuredStoreId),
+    };
   }
+}
+
+function isOurPrivateBlob(value: string) {
+  return inspectPrivateBlob(value).valid;
 }
 
 export async function POST(request: Request) {
@@ -42,8 +58,21 @@ export async function POST(request: Request) {
     const filename = String(body.filename || "media-file").slice(0, 255);
     const language = String(body.language || "Hindi");
 
-    if (!isOurPrivateBlob(blobUrl)) {
-      return NextResponse.json({ error: "Invalid private upload reference." }, { status: 400 });
+    const blobCheck = inspectPrivateBlob(blobUrl);
+    if (!blobCheck.valid) {
+      console.error("[captions/start] Private Blob host validation failed:", {
+        receivedHost: blobCheck.receivedHost,
+        expectedHosts: blobCheck.expectedHosts,
+        storeIdConfigured: blobCheck.storeIdConfigured,
+      });
+      return NextResponse.json({
+        error: "Invalid private upload reference.",
+        diagnostic: {
+          receivedHost: blobCheck.receivedHost,
+          expectedHosts: blobCheck.expectedHosts,
+          storeIdConfigured: blobCheck.storeIdConfigured,
+        },
+      }, { status: 400 });
     }
     if (!allowedLanguages.has(language)) {
       throw new Error("Unsupported output language.");
