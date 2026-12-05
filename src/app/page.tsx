@@ -175,7 +175,13 @@ export default function Home() {
         body: JSON.stringify({ blobUrl: blob.url, filename: file.name, language }),
       });
       const startData = await startResponse.json();
-      if (!startResponse.ok) throw new Error(startData.error || "Could not start caption processing.");
+      if (!startResponse.ok) {
+        const diagnostic = startData.diagnostic;
+        const diagnosticText = diagnostic
+          ? `\\nReceived host: ${diagnostic.receivedHost || "unknown"}\\nExpected hosts: ${Array.isArray(diagnostic.expectedHosts) ? diagnostic.expectedHosts.join(", ") || "none configured" : "not provided"}\\nBlob Store ID configured: ${String(Boolean(diagnostic.storeIdConfigured))}`
+          : "";
+        throw new Error((startData.error || "Could not start caption processing.") + diagnosticText);
+      }
 
       for (let attempt = 0; attempt < 600; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
