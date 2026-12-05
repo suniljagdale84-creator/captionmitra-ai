@@ -9,11 +9,12 @@ const allowedLanguages = new Set(["Hindi", "Marathi", "Hinglish", "English"]);
 
 function inspectPrivateBlob(value: string) {
   const configuredStoreId = process.env.BLOB_STORE_ID || "";
-  const expectedHosts = configuredStoreId
-    ? [
-        configuredStoreId,
-        configuredStoreId.replace(/^store_/, ""),
-      ].map((id) => `${id}.private.blob.vercel-storage.com`)
+  // Vercel Blob hostnames are lowercase and omit the "store_" identifier prefix.
+  const normalizedStoreId = configuredStoreId
+    .replace(/^store_/i, "")
+    .toLowerCase();
+  const expectedHosts = normalizedStoreId
+    ? [`${normalizedStoreId}.private.blob.vercel-storage.com`]
     : [];
 
   try {
