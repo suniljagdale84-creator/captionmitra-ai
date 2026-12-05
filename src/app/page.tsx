@@ -48,6 +48,8 @@ export default function Home() {
   const [done, setDone] = useState(false);
   const [siteKey, setSiteKey] = useState("");
   const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaStatus, setCaptchaStatus] = useState("Loading security verification...");
+  const [captchaRetry, setCaptchaRetry] = useState(0);
   const [progress, setProgress] = useState(0);
   const [progressText, setProgressText] = useState("");
   const captchaRef = useRef<HTMLDivElement>(null);
@@ -65,39 +67,80 @@ export default function Home() {
 
   useEffect(() => {
     if (!siteKey || !captchaRef.current) return;
-    const renderWidget = () => {
-      if (!window.turnstile || !captchaRef.current || widgetIdRef.current) return;
-      widgetIdRef.current = window.turnstile.render(captchaRef.current, {
-        sitekey: siteKey,
-        theme: "dark",
-        callback: token => setCaptchaToken(token),
-        "expired-callback": () => setCaptchaToken(""),
-        "error-callback": () => setCaptchaToken(""),
-      });
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let script: HTMLScriptElement | null = null;
+
+    const showLoadError = () => {
+      if (cancelled) return;
+      setCaptchaToken("");
+      setCaptchaStatus("CAPTCHA could not connect. Check your connection and try again.");
     };
 
-    let script = document.querySelector<HTMLScriptElement>("script[data-caption-turnstile]");
-    if (!script) {
-      script = document.createElement("script");
-      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-      script.async = true;
-      script.defer = true;
-      script.dataset.captionTurnstile = "true";
-      script.onload = renderWidget;
-      document.head.appendChild(script);
-    } else {
-      script.addEventListener("load", renderWidget);
+    const renderWidget = () => {
+      if (cancelled || !window.turnstile || !captchaRef.current || widgetIdRef.current) return;
+      if (timeoutId) clearTimeout(timeoutId);
+      try {
+        widgetIdRef.current = window.turnstile.render(captchaRef.current, {
+          sitekey: siteKey,
+          theme: "dark",
+          callback: token => {
+            setCaptchaToken(token);
+            setCaptchaStatus("Verified");
+          },
+          "expired-callback": () => {
+            setCaptchaToken("");
+            setCaptchaStatus("CAPTCHA expired. Please verify again.");
+          },
+          "error-callback": () => {
+            setCaptchaToken("");
+            setCaptchaStatus("CAPTCHA verification failed. Please try again.");
+          },
+        });
+        setCaptchaStatus("Complete the security check.");
+      } catch {
+        showLoadError();
+      }
+    };
+
+    script = document.querySelector<HTMLScriptElement>("script[data-caption-turnstile]");
+    if (window.turnstile) {
       renderWidget();
+    } else {
+      if (script && script.dataset.loadFailed === "true") {
+        script.remove();
+        script = null;
+      }
+      if (!script) {
+        script = document.createElement("script");
+        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        script.async = true;
+        script.defer = true;
+        script.dataset.captionTurnstile = "true";
+        document.head.appendChild(script);
+      }
+      script.addEventListener("load", renderWidget);
+      script.addEventListener("error", showLoadError);
+      timeoutId = setTimeout(() => {
+        if (!window.turnstile) {
+          if (script) script.dataset.loadFailed = "true";
+          showLoadError();
+        }
+      }, 15000);
+      if (window.turnstile) renderWidget();
     }
 
     return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
       script?.removeEventListener("load", renderWidget);
+      script?.removeEventListener("error", showLoadError);
       if (widgetIdRef.current && window.turnstile) {
         window.turnstile.remove(widgetIdRef.current);
         widgetIdRef.current = null;
       }
     };
-  }, [siteKey]);
+  }, [siteKey, captchaRetry]);
 
   async function generate() {
     if (!file) { setError("Please select a video or audio file first."); return; }
@@ -198,8 +241,8 @@ export default function Home() {
           <label className="fieldLabel" htmlFor="language"><Languages size={16}/> OUTPUT LANGUAGE</label>
           <select id="language" value={language} onChange={e => setLanguage(e.target.value)} disabled={busy}>{languages.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}</select>
         </div>
-        <div className="captchaWrap"><div className="fieldLabel">SECURITY CHECK</div><div ref={captchaRef} className="captchaWidget"/></div>
-        <button className="generate" onClick={generate} disabled={busy || !siteKey}>{busy ? <><Loader2 className="spin" size={18}/> Working on your captions...</> : <><Sparkles size={18}/> Generate captions</>}</button>
+        <div className="captchaWrap"><div className="fieldLabel">SECURITY CHECK</div><div ref={captchaRef} className="captchaWidget"/><small role="status">{captchaStatus}</small>{captchaStatus.startsWith("CAPTCHA could not connect") || captchaStatus.startsWith("CAPTCHA verification failed") ? <button type="button" className="captchaRetry" onClick={() => { setCaptchaToken(""); setCaptchaStatus("Retrying security verification..."); setCaptchaRetry(value => value + 1); }}>Retry CAPTCHA</button> : null}</div>
+        <button className="generate" onClick={generate} disabled={busy || !siteKey || !captchaToken}>{busy ? <><Loader2 className="spin" size={18}/> Working on your captions...</> : <><Sparkles size={18}/> Generate captions</>}</button>
         {busy && <div className="progressWrap"><div className="progressTrack"><span style={{width: `${progress}%`}}/></div><small>{progressText} · {progress}%</small></div>}
         {error && <div className="error">{error}</div>}
         {done && <div className="success"><CheckCircle2 size={17}/> Captions generated. Review and edit the text below.</div>}
