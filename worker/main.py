@@ -39,6 +39,7 @@ def db():
 
 class JobRequest(BaseModel):
     blob_url: str
+    cleanup_blob_url: str
     filename: str = Field(min_length=1, max_length=255)
     language: str = Field(pattern="^(Hindi|Marathi|Hinglish|English)$")
 
@@ -93,21 +94,19 @@ def translate_segments(client, segments, language):
     return translated
 
 
-def process_job(job_id, blob_url, filename, language):
+def process_job(job_id, blob_url, cleanup_blob_url, filename, language):
     temp_dir = None
     try:
         api_key = os.getenv("OPENAI_API_KEY")
-        blob_token = os.getenv("BLOB_READ_WRITE_TOKEN")
-        if not api_key or not blob_token:
-            raise RuntimeError("Worker is missing OPENAI_API_KEY or BLOB_READ_WRITE_TOKEN.")
+        if not api_key:
+            raise RuntimeError("Worker is missing OPENAI_API_KEY.")
 
         client = OpenAI(api_key=api_key)
         temp_dir = tempfile.mkdtemp(prefix="captionmitra-")
         source = Path(temp_dir) / Path(filename).name
-        headers = {"Authorization": f"Bearer {blob_token}"}
         update_job(job_id, status="downloading", progress=5, message="Downloading uploaded file")
 
-        with requests.get(blob_url, headers=headers, stream=True, timeout=(30, 300)) as response:
+        with requests.get(blob_url, stream=True, timeout=(30, 300)) as response:
             response.raise_for_status()
             content_length = int(response.headers.get("content-length", "0"))
             if content_length > MAX_BYTES:
@@ -182,7 +181,7 @@ def process_job(job_id, blob_url, filename, language):
             try:
                 requests.post(
                     f"{app_base_url}/api/captions/cleanup",
-                    json={"blobUrl": blob_url},
+                    json={"blobUrl": cleanup_blob_url},
                     headers={"X-Worker-Key": worker_secret},
                     timeout=20,
                 )
@@ -208,7 +207,7 @@ def create_job(
     x_worker_key: str | None = Header(default=None),
 ):
     authorize(x_worker_key)
-    if not os.getenv("BLOB_READ_WRITE_TOKEN") or not os.getenv("OPENAI_API_KEY"):
+    if not os.getenv("OPENAI_API_KEY"):
         raise HTTPException(status_code=503, detail="Worker environment is incomplete.")
     job_id = str(uuid.uuid4())
     with lock, db() as conn:
@@ -218,7 +217,7 @@ def create_job(
         )
         conn.commit()
     background_tasks.add_task(
-        process_job, job_id, payload.blob_url, payload.filename, payload.language
+        process_job, job_id, payload.blob_url, payload.cleanup_blob_url, payload.filename, payload.language
     )
     return {"jobId": job_id, "status": "queued"}
 
