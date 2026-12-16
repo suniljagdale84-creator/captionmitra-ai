@@ -213,7 +213,7 @@ def create_job(
     with lock, db() as conn:
         conn.execute(
             "INSERT INTO jobs (id,status,progress,message,blob_url) VALUES (?,?,?,?,?)",
-            (job_id, "queued", 0, "Waiting to start", payload.blob_url),
+            (job_id, "queued", 0, "Waiting to start", payload.cleanup_blob_url),
         )
         conn.commit()
     background_tasks.add_task(
