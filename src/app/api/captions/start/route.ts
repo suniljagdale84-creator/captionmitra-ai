@@ -1,4 +1,4 @@
-import { head, del } from "@vercel/blob";
+import { head, del, issueSignedToken, presignUrl } from "@vercel/blob";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -84,6 +84,21 @@ export async function POST(request: Request) {
       throw new Error("File is larger than 200 MB.");
     }
 
+    // Give the VPS worker temporary GET-only access to this one private Blob.
+    // The URL expires after 24 hours and does not expose the store credentials.
+    const validUntil = Date.now() + 24 * 60 * 60 * 1000;
+    const signedToken = await issueSignedToken({
+      pathname: metadata.pathname,
+      operations: ["get"],
+      validUntil,
+    });
+    const { presignedUrl } = await presignUrl(signedToken, {
+      pathname: metadata.pathname,
+      operation: "get",
+      access: "private",
+      validUntil,
+    });
+
     const workerUrl = process.env.CAPTION_WORKER_URL?.replace(/\/$/, "");
     const workerSecret = process.env.CAPTION_WORKER_SECRET;
     if (!workerUrl || !workerSecret) {
@@ -100,7 +115,7 @@ export async function POST(request: Request) {
         "Content-Type": "application/json",
         "X-Worker-Key": workerSecret,
       },
-      body: JSON.stringify({ blob_url: blobUrl, filename, language }),
+      body: JSON.stringify({ blob_url: presignedUrl, cleanup_blob_url: blobUrl, filename, language }),
       signal: AbortSignal.timeout(20000),
     });
     const data = await response.json().catch(() => ({}));
