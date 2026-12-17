@@ -24,7 +24,8 @@ export async function GET() {
   try {
     const siteKey = process.env.SITE_KEY;
     if (!siteKey) return NextResponse.json({ error: "Cloudflare Site Key is missing." }, { status: 500 });
-    getR2Config();
+    // The landing page only needs the public Turnstile site key. Keep it available
+    // for preview deployments even when private R2 credentials are not configured yet.
     return NextResponse.json({ siteKey }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Upload service is not configured.";
