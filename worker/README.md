@@ -1,17 +1,25 @@
-# CaptionMitra processing worker
+# CaptionMitra Processing Worker
 
-This service is intended to run on the user's own Ubuntu VPS, not inside a Vercel Function. It downloads private Blob media, uses FFmpeg to extract mono audio and split it into 10-minute MP3 chunks, transcribes each chunk with Whisper timestamps, translates the subtitle segments, and exposes job status for polling.
+FastAPI worker for video/audio transcription and subtitle translation.
 
-## Required environment variables
+## Required environment
 
-- `CAPTION_WORKER_SECRET`: long random secret shared only with the Vercel app.
-- `OPENAI_API_KEY`: OpenAI API key.
-- The worker does **not** need `BLOB_READ_WRITE_TOKEN`. Vercel creates a temporary, GET-only signed URL for each uploaded file; it expires after 24 hours.
-- `APP_BASE_URL`: the HTTPS base URL of the CaptionMitra Vercel app; the worker calls its authenticated cleanup endpoint when a job finishes.
-- `JOB_DB_PATH`: optional SQLite path; Docker defaults to `/data/jobs.sqlite3`.
+- `CAPTION_WORKER_SECRET` — shared secret used by the app and worker.
+- `OPENAI_API_KEY` — OpenAI API key for Whisper transcription and translation.
+- `APP_BASE_URL` — public HTTPS origin of the app (Netlify for this branch); used to call the authenticated upload cleanup endpoint.
+- `JOB_DB_PATH` — optional SQLite path, defaults to `/data/jobs.sqlite3`.
 
-## Run with Docker
+The app supplies a short-lived, signed R2 download URL and the private R2 object key. The worker downloads the media, processes it, and asks the app to delete the temporary R2 object. The worker does not need R2 credentials.
 
-Build with `docker build -t captionmitra-worker ./worker` and run with a persistent volume mounted at `/data`. Publish port 8000 behind HTTPS and a reverse proxy. Do not expose the service without setting `CAPTION_WORKER_SECRET`.
+## Build and run
 
-The worker is not deployed by this repository change. It must be configured on a VPS and tested before enabling large-file processing in production.
+```bash
+docker build -t captionmitra-worker ./worker
+docker run -d --name captionmitra-worker --restart unless-stopped \
+  --env-file /opt/captionmitra-worker.env \
+  -v /opt/captionmitra-data:/data \
+  -p 127.0.0.1:8000:8000 \
+  captionmitra-worker
+```
+
+Place the service behind an HTTPS reverse proxy. Do not expose port 8000 publicly. The `/health` endpoint is unauthenticated; job endpoints require `X-Worker-Key`.
