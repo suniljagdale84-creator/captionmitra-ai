@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState } from "react";
-import { uploadPresigned } from "@vercel/blob/client";
 import { UploadCloud, Captions, Languages, Download, Sparkles, Loader2, FileVideo, CheckCircle2 } from "lucide-react";
 
 type Segment = { start: number; end: number; text: string };
@@ -155,16 +154,39 @@ export default function Home() {
     setProgressText("Preparing secure upload...");
 
     try {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const blob = await uploadPresigned(`uploads/${crypto.randomUUID()}-${safeName}`, file, {
-        access: "private",
-        handleUploadUrl: "/api/upload",
-        clientPayload: JSON.stringify({ turnstileToken: captchaToken }),
-        multipart: true,
-        onUploadProgress: ({ percentage }) => {
-          setProgress(Math.min(50, Math.round(percentage / 2)));
-          setProgressText(`Uploading your file... ${Math.round(percentage)}%`);
-        },
+      const authorizationResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: file.name,
+          contentType: file.type || "application/octet-stream",
+          size: file.size,
+          turnstileToken: captchaToken,
+        }),
+      });
+      const authorization = await authorizationResponse.json();
+      if (!authorizationResponse.ok) {
+        throw new Error(authorization.error || "Could not prepare secure upload.");
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", authorization.uploadUrl);
+        xhr.setRequestHeader("Content-Type", authorization.headers["Content-Type"]);
+        xhr.upload.onprogress = event => {
+          if (event.lengthComputable) {
+            const percentage = Math.round((event.loaded / event.total) * 100);
+            setProgress(Math.min(50, Math.round(percentage / 2)));
+            setProgressText(`Uploading your file... ${percentage}%`);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) resolve();
+          else reject(new Error("Video upload failed. Please try again."));
+        };
+        xhr.onerror = () => reject(new Error("Network error while uploading. Please try again."));
+        xhr.onabort = () => reject(new Error("Upload was cancelled."));
+        xhr.send(file);
       });
 
       setProgress(50);
@@ -172,7 +194,7 @@ export default function Home() {
       const startResponse = await fetch("/api/captions/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ blobUrl: blob.url, filename: file.name, language }),
+        body: JSON.stringify({ objectKey: authorization.objectKey, filename: file.name, language }),
       });
       const startData = await startResponse.json();
       if (!startResponse.ok) {
