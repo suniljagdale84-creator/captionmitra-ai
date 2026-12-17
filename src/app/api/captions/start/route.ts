@@ -1,4 +1,4 @@
-import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { NextResponse } from "next/server";
 import { getR2Client, getR2Config, isValidUploadKey } from "@/lib/r2";
@@ -9,9 +9,11 @@ const MAX_FILE_SIZE = 200 * 1024 * 1024;
 const allowedLanguages = new Set(["Hindi", "Marathi", "Hinglish", "English"]);
 
 export async function POST(request: Request) {
+  let pendingObjectKey: string | undefined;
   try {
     const body = await request.json() as { objectKey?: string; filename?: string; language?: string };
     const objectKey = body.objectKey;
+    if (isValidUploadKey(objectKey)) pendingObjectKey = objectKey;
     const filename = String(body.filename || "media-file").slice(0, 255);
     const language = String(body.language || "Hindi");
     if (!isValidUploadKey(objectKey)) return NextResponse.json({ error: "Invalid upload reference." }, { status: 400 });
@@ -37,8 +39,17 @@ export async function POST(request: Request) {
     });
     const data = await response.json().catch(() => ({})) as { jobId?: string; status?: string; detail?: string; error?: string };
     if (!response.ok) throw new Error(data.detail || data.error || "Could not start the processing job.");
+    pendingObjectKey = undefined; // The worker now owns cleanup after downloading the file.
     return NextResponse.json({ jobId: data.jobId, status: data.status }, { status: 202 });
   } catch (error) {
+    if (pendingObjectKey) {
+      try {
+        const { bucket } = getR2Config();
+        await getR2Client().send(new DeleteObjectCommand({ Bucket: bucket, Key: pendingObjectKey }));
+      } catch (cleanupError) {
+        console.error("[captions/start] Could not clean up rejected upload:", cleanupError);
+      }
+    }
     const message = error instanceof Error ? error.message : "Could not start processing.";
     console.error("[captions/start] Could not start worker job:", message);
     return NextResponse.json({ error: message }, { status: 502 });
