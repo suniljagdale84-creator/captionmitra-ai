@@ -1,16 +1,11 @@
-
 {
   "name": "captionmitra-ai",
   "version": "1.0.0",
   "private": true,
-  "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "next lint"
-  },
+  "scripts": { "dev": "next dev", "build": "next build", "start": "next start", "lint": "next lint" },
   "dependencies": {
-    "@vercel/blob": "^2.6.1",
+    "@aws-sdk/client-s3": "^3.750.0",
+    "@aws-sdk/s3-request-presigner": "^3.750.0",
     "lucide-react": "^0.468.0",
     "next": "14.2.21",
     "openai": "^4.77.0",
