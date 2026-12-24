@@ -1,163 +1,79 @@
-
-import { issueSignedToken } from "@vercel/blob";
-import {
-  handleUploadPresigned,
-  type HandleUploadPresignedBody,
-} from "@vercel/blob/client";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
-
 const MAX_FILE_SIZE = 200 * 1024 * 1024;
-
-const ALLOWED_CONTENT_TYPES = [
-  "video/mp4",
-  "video/quicktime",
-  "video/webm",
-  "video/x-msvideo",
-  "video/x-matroska",
-  "audio/mpeg",
-  "audio/mp3",
-  "audio/wav",
-  "audio/x-wav",
-  "audio/mp4",
-  "audio/aac",
-  "audio/ogg",
-  "audio/flac",
-  "audio/webm",
-];
+const TYPES: Record<string, string> = {
+  "video/mp4": ".mp4",
+  "video/quicktime": ".mov",
+  "audio/mpeg": ".mp3",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+};
 
 async function verifyTurnstile(token: string, request: Request) {
   const secret = process.env.TURNSTILE_SECRET_KEY;
-
-  if (!secret) {
-    throw new Error("Turnstile Secret Key is missing in Vercel.");
-  }
-
-  const ip = request.headers
-    .get("x-forwarded-for")
-    ?.split(",")[0]
-    ?.trim();
-
-  const response = await fetch(
-    "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        secret,
-        response: token,
-        remoteip: ip,
-      }),
-    }
-  );
-
+  if (!secret) throw new Error("Turnstile Secret Key is not configured.");
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ secret, response: token, remoteip: ip }),
+  });
   if (!response.ok) return false;
-
-  const result = (await response.json()) as {
-    success: boolean;
-  };
-
-  return result.success === true;
+  return ((await response.json()) as { success?: boolean }).success === true;
 }
-export async function GET(request: Request) {
+
+export async function GET() {
   const siteKey = process.env.SITE_KEY;
-
-  if (!siteKey) {
-    return NextResponse.json(
-      { error: "Cloudflare Site Key is missing." },
-      { status: 500 }
-    );
-  }
-
-  return NextResponse.json(
-    {
-      siteKey,
-      configuration: {
-        turnstileSecretConfigured: Boolean(process.env.TURNSTILE_SECRET_KEY),
-        blobStoreIdConfigured: Boolean(process.env.BLOB_STORE_ID),
-        requestOidcTokenPresent: Boolean(request.headers.get("x-vercel-oidc-token")),
-        blobReadWriteTokenConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
-        blobWebhookPublicKeyConfigured: Boolean(process.env.BLOB_WEBHOOK_PUBLIC_KEY),
-      },
-    },
-    {
-      headers: {
-        "Cache-Control": "no-store",
-      },
-    }
-  );
+  if (!siteKey) return NextResponse.json({ error: "Cloudflare Site Key is missing." }, { status: 500 });
+  return NextResponse.json({ siteKey }, { headers: { "Cache-Control": "no-store" } });
 }
+
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as HandleUploadPresignedBody;
+    const body = await request.json() as {
+      filename?: string; contentType?: string; size?: number; turnstileToken?: string;
+    };
+    const filename = String(body.filename || "").trim();
+    const contentType = String(body.contentType || "").trim().toLowerCase();
+    const size = Number(body.size);
+    const token = String(body.turnstileToken || "");
+    const extension = filename.includes(".") ? `.${filename.split(".").pop()!.toLowerCase()}` : "";
 
-    const result = await handleUploadPresigned({
-      body,
-      request,
+    if (!filename || filename.length > 255 || TYPES[contentType] !== extension)
+      return NextResponse.json({ error: "Supported formats are MP4, MOV, MP3 and WAV." }, { status: 400 });
+    if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_FILE_SIZE)
+      return NextResponse.json({ error: "File must be larger than 0 and no more than 200 MB." }, { status: 413 });
+    if (!token) return NextResponse.json({ error: "Please complete the CAPTCHA first." }, { status: 400 });
+    if (!(await verifyTurnstile(token, request)))
+      return NextResponse.json({ error: "CAPTCHA verification failed. Please try again." }, { status: 403 });
 
-      getSignedToken: async (pathname, clientPayload) => {
-        if (!pathname.startsWith("uploads/") || pathname.includes("..")) {
-          throw new Error("Invalid upload path.");
-        }
-        let turnstileToken = "";
+    const workerUrl = process.env.CAPTION_WORKER_URL?.replace(/\/+$/, "");
+    const workerSecret = process.env.CAPTION_WORKER_SECRET;
+    if (!workerUrl || !workerSecret)
+      return NextResponse.json({ error: "Upload service is not configured." }, { status: 500 });
 
-        try {
-          const payload = JSON.parse(clientPayload || "{}");
-          turnstileToken = payload.turnstileToken || "";
-        } catch {
-          throw new Error("Invalid CAPTCHA information.");
-        }
-
-        if (!turnstileToken) {
-          throw new Error("Please complete the CAPTCHA first.");
-        }
-
-        const verified = await verifyTurnstile(
-          turnstileToken,
-          request
-        );
-
-        if (!verified) {
-          throw new Error("CAPTCHA verification failed. Please try again.");
-        }
-
-        const token = await issueSignedToken({
-          pathname,
-          operations: ["put"],
-          allowedContentTypes: ALLOWED_CONTENT_TYPES,
-          maximumSizeInBytes: MAX_FILE_SIZE,
-          validUntil: Date.now() + 10 * 60 * 1000,
-        });
-
-        return {
-          token,
-          urlOptions: {
-            allowedContentTypes: ALLOWED_CONTENT_TYPES,
-            maximumSizeInBytes: MAX_FILE_SIZE,
-            validUntil: Date.now() + 10 * 60 * 1000,
-            addRandomSuffix: true,
-            allowOverwrite: false,
-          },
-        };
-      },
+    const response = await fetch(`${workerUrl}/uploads/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Worker-Key": workerSecret },
+      body: JSON.stringify({ filename, content_type: contentType, expected_size: size }),
+      signal: AbortSignal.timeout(20000),
     });
-
-    return NextResponse.json(result);
+    const ticket = await response.json().catch(() => ({})) as {
+      uploadId?: string; uploadToken?: string; detail?: string;
+    };
+    if (!response.ok || !ticket.uploadId || !ticket.uploadToken) {
+      console.error("[api/upload] Worker ticket request failed:", response.status);
+      return NextResponse.json({ error: ticket.detail || "Could not authorize upload." }, { status: response.ok ? 502 : response.status });
+    }
+    return NextResponse.json({
+      uploadId: ticket.uploadId,
+      uploadToken: ticket.uploadToken,
+      uploadUrl: `${workerUrl}/uploads/${ticket.uploadId}`,
+    });
   } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : "Upload authorization failed.";
-
-    console.error("[api/upload] Upload authorization failed:", message);
-
-    return NextResponse.json(
-      { error: message },
-      { status: 400 }
-    );
+    const message = error instanceof Error ? error.message : "Upload authorization failed.";
+    console.error("[api/upload] Authorization failed:", message);
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
-

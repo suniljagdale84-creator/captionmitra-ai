@@ -1,4 +1,3 @@
-import { del } from "@vercel/blob";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -29,21 +28,6 @@ export async function GET(
         { error: data.detail || "Could not check processing status." },
         { status: response.status }
       );
-    }
-
-    if (["completed", "failed"].includes(data.status) && typeof data.blobUrl === "string") {
-      const blob = new URL(data.blobUrl);
-      const configuredStoreId = process.env.BLOB_STORE_ID || "";
-      const normalizedStoreId = configuredStoreId.replace(/^store_/i, "").toLowerCase();
-      const allowedHosts = normalizedStoreId
-        ? new Set([`${normalizedStoreId}.private.blob.vercel-storage.com`])
-        : new Set<string>();
-      if (
-        blob.protocol === "https:" &&
-        allowedHosts.has(blob.hostname)
-      ) {
-        await del(data.blobUrl).catch(() => undefined);
-      }
     }
 
     return NextResponse.json({

@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState } from "react";
-import { uploadPresigned } from "@vercel/blob/client";
 import { UploadCloud, Captions, Languages, Download, Sparkles, Loader2, FileVideo, CheckCircle2 } from "lucide-react";
 
 type Segment = { start: number; end: number; text: string };
@@ -155,16 +154,43 @@ export default function Home() {
     setProgressText("Preparing secure upload...");
 
     try {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const blob = await uploadPresigned(`uploads/${crypto.randomUUID()}-${safeName}`, file, {
-        access: "private",
-        handleUploadUrl: "/api/upload",
-        clientPayload: JSON.stringify({ turnstileToken: captchaToken }),
-        multipart: true,
-        onUploadProgress: ({ percentage }) => {
-          setProgress(Math.min(50, Math.round(percentage / 2)));
-          setProgressText(`Uploading your file... ${Math.round(percentage)}%`);
-        },
+      const ticketResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: file.name,
+          contentType: file.type,
+          size: file.size,
+          turnstileToken: captchaToken,
+        }),
+      });
+      const ticketData = await ticketResponse.json();
+      if (!ticketResponse.ok || !ticketData.uploadId || !ticketData.uploadToken || !ticketData.uploadUrl) {
+        throw new Error(ticketData.error || "Could not authorize secure upload.");
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", ticketData.uploadUrl);
+        xhr.setRequestHeader("Content-Type", file.type);
+        xhr.setRequestHeader("X-Upload-Token", ticketData.uploadToken);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            const percentage = Math.round((event.loaded / event.total) * 100);
+            setProgress(Math.min(50, Math.round(percentage / 2)));
+            setProgressText(`Uploading your file... ${percentage}%`);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(`Upload failed (HTTP ${xhr.status}). Please try again.`));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Upload connection failed. Please check your internet and try again."));
+        xhr.onabort = () => reject(new Error("Upload was cancelled."));
+        xhr.send(file);
       });
 
       setProgress(50);
@@ -172,15 +198,11 @@ export default function Home() {
       const startResponse = await fetch("/api/captions/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ blobUrl: blob.url, filename: file.name, language }),
+        body: JSON.stringify({ uploadId: ticketData.uploadId, filename: file.name, language }),
       });
       const startData = await startResponse.json();
       if (!startResponse.ok) {
-        const diagnostic = startData.diagnostic;
-        const diagnosticText = diagnostic
-          ? `\\nReceived host: ${diagnostic.receivedHost || "unknown"}\\nExpected hosts: ${Array.isArray(diagnostic.expectedHosts) ? diagnostic.expectedHosts.join(", ") || "none configured" : "not provided"}\\nBlob Store ID configured: ${String(Boolean(diagnostic.storeIdConfigured))}`
-          : "";
-        throw new Error((startData.error || "Could not start caption processing.") + diagnosticText);
+        throw new Error(startData.error || "Could not start caption processing.");
       }
 
       for (let attempt = 0; attempt < 600; attempt++) {
@@ -237,10 +259,10 @@ export default function Home() {
       <section className="workspace">
         <div className="sectionHead"><div><h2>Create captions</h2><p>Upload your video or audio and choose your output language.</p></div><div className="step">01 <span>/ 02</span></div></div>
         <label className="uploadBox">
-          <input type="file" accept="video/*,audio/*" onChange={e => {setFile(e.target.files?.[0] || null); setError(""); setDone(false); setProgress(0);}}/>
+          <input type="file" accept=".mp4,.mov,.mp3,.wav,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/x-wav" onChange={e => {setFile(e.target.files?.[0] || null); setError(""); setDone(false); setProgress(0);}}/>
           <span className="uploadIcon"><UploadCloud size={27}/></span>
           <strong>{file ? file.name : "Choose a video or audio file"}</strong>
-          <small>{file ? `${(file.size / (1024 * 1024)).toFixed(1)} MB selected` : "MP4, MOV, MP3, WAV and more · Max 200 MB"}</small>
+          <small>{file ? `${(file.size / (1024 * 1024)).toFixed(1)} MB selected` : "MP4, MOV, MP3, WAV · Max 200 MB"}</small>
           <span className="browse">Browse files</span>
         </label>
         <div className="formRow">
