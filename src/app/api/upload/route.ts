@@ -51,7 +51,13 @@ export async function POST(request: Request) {
     const workerUrl = process.env.CAPTION_WORKER_URL?.replace(/\/+$/, "");
     const workerSecret = process.env.CAPTION_WORKER_SECRET;
     if (!workerUrl || !workerSecret)
-      return NextResponse.json({ error: "Upload service is not configured." }, { status: 500 });
+      return NextResponse.json({
+        error: "Upload service is not configured.",
+        diagnostic: {
+          workerUrlPresent: Boolean(workerUrl),
+          workerSecretPresent: Boolean(workerSecret),
+        },
+      }, { status: 500 });
 
     const response = await fetch(`${workerUrl}/uploads/tickets`, {
       method: "POST",
