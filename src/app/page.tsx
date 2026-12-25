@@ -166,7 +166,11 @@ export default function Home() {
       });
       const ticketData = await ticketResponse.json();
       if (!ticketResponse.ok || !ticketData.uploadId || !ticketData.uploadToken || !ticketData.uploadUrl) {
-        throw new Error(ticketData.error || "Could not authorize secure upload.");
+        const diagnostic = ticketData.diagnostic;
+        const detail = diagnostic
+          ? ` (workerUrlPresent: ${Boolean(diagnostic.workerUrlPresent)}, workerSecretPresent: ${Boolean(diagnostic.workerSecretPresent)})`
+          : "";
+        throw new Error(`${ticketData.error || "Could not authorize secure upload."}${detail}`);
       }
 
       await new Promise<void>((resolve, reject) => {
