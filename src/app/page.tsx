@@ -262,6 +262,15 @@ export default function Home() {
     setRenderStatus("Preparing secure video upload...");
 
     try {
+      const readApiJson = async (response: Response, stage: string) => {
+        const body = await response.text();
+        try { return JSON.parse(body); }
+        catch {
+          const preview = body.slice(0, 120).replace(/\s+/g, " ");
+          throw new Error(`${stage} returned non-JSON (HTTP ${response.status}): ${preview || "(empty response)"}`);
+        }
+      };
+
       const contentType = file.type || (/\.mov$/i.test(file.name) ? "video/quicktime" : "video/mp4");
 
       const ticketResponse = await fetch("/api/upload", {
@@ -274,7 +283,7 @@ export default function Home() {
           turnstileToken: captchaToken,
         }),
       });
-      const ticketData = await ticketResponse.json();
+      const ticketData = await readApiJson(ticketResponse, "Upload authorization");
       if (!ticketResponse.ok || !ticketData.uploadId || !ticketData.uploadToken || !ticketData.uploadUrl) {
         throw new Error(ticketData.error || "Could not authorize video upload.");
       }
@@ -305,7 +314,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ uploadId: ticketData.uploadId, segments }),
       });
-      const startData = await startResponse.json();
+      const startData = await readApiJson(startResponse, "MP4 render start");
       if (!startResponse.ok || !startData.renderId || !startData.downloadUrl) {
         throw new Error(startData.error || "Could not start MP4 rendering.");
       }
@@ -317,7 +326,7 @@ export default function Home() {
           `/api/captions/render/${encodeURIComponent(startData.renderId)}`,
           { cache: "no-store" }
         );
-        const statusData = await statusResponse.json();
+        const statusData = await readApiJson(statusResponse, "MP4 render status");
         if (!statusResponse.ok) {
           throw new Error(statusData.error || "Could not check MP4 rendering status.");
         }
