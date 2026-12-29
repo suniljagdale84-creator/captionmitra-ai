@@ -363,7 +363,7 @@ def render_video(render_id, upload_id, source_path, segments):
             "",
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            "Style: Default,Noto Sans Devanagari,22,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,60,60,42,1",
+            "Style: Default,Noto Sans Devanagari,26,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,60,60,42,1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
