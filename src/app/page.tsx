@@ -51,8 +51,16 @@ export default function Home() {
   const [captchaRetry, setCaptchaRetry] = useState(0);
   const [progress, setProgress] = useState(0);
   const [progressText, setProgressText] = useState("");
+  const [renderBusy, setRenderBusy] = useState(false);
+  const [renderStatus, setRenderStatus] = useState("");
+  const [renderError, setRenderError] = useState("");
   const captchaRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const isVideoFile = Boolean(file && (
+    file.type === "video/mp4" ||
+    file.type === "video/quicktime" ||
+    /\.(mp4|mov)$/i.test(file.name)
+  ));
 
   useEffect(() => {
     fetch("/api/upload", { cache: "no-store" })
@@ -234,6 +242,112 @@ export default function Home() {
     }
   }
 
+  async function downloadCaptionedVideo() {
+    if (!file || !isVideoFile || segments.length === 0) return;
+    if (!captchaToken) {
+      setRenderError("Please complete the CAPTCHA security check before downloading the MP4.");
+      return;
+    }
+    if (file.size > MAX_FILE_SIZE) {
+      setRenderError("File is larger than 200 MB.");
+      return;
+    }
+
+    setRenderBusy(true);
+    setRenderError("");
+    setRenderStatus("Preparing secure video upload...");
+
+    try {
+      const contentType = file.type || (/\.mov$/i.test(file.name) ? "video/quicktime" : "video/mp4");
+
+      const ticketResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: file.name,
+          contentType,
+          size: file.size,
+          turnstileToken: captchaToken,
+        }),
+      });
+      const ticketData = await ticketResponse.json();
+      if (!ticketResponse.ok || !ticketData.uploadId || !ticketData.uploadToken || !ticketData.uploadUrl) {
+        throw new Error(ticketData.error || "Could not authorize video upload.");
+      }
+
+      setRenderStatus("Uploading original video...");
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", ticketData.uploadUrl);
+        xhr.setRequestHeader("Content-Type", contentType);
+        xhr.setRequestHeader("X-Upload-Token", ticketData.uploadToken);
+        xhr.upload.onprogress = event => {
+          if (event.lengthComputable) {
+            setRenderStatus(`Uploading original video... ${Math.round(event.loaded / event.total * 100)}%`);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) resolve();
+          else reject(new Error(`Video upload failed (HTTP ${xhr.status}).`));
+        };
+        xhr.onerror = () => reject(new Error("Video upload connection failed."));
+        xhr.onabort = () => reject(new Error("Video upload was cancelled."));
+        xhr.send(file);
+      });
+
+      setRenderStatus("Sending your edited captions for rendering...");
+      const startResponse = await fetch("/api/captions/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadId: ticketData.uploadId, segments }),
+      });
+      const startData = await startResponse.json();
+      if (!startResponse.ok || !startData.renderId || !startData.downloadUrl) {
+        throw new Error(startData.error || "Could not start MP4 rendering.");
+      }
+
+      let completed = false;
+      for (let attempt = 0; attempt < 1200; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        const statusResponse = await fetch(
+          `/api/captions/render/${encodeURIComponent(startData.renderId)}`,
+          { cache: "no-store" }
+        );
+        const statusData = await statusResponse.json();
+        if (!statusResponse.ok) {
+          throw new Error(statusData.error || "Could not check MP4 rendering status.");
+        }
+
+        setRenderStatus(
+          `${statusData.message || "Rendering captioned video..."} ${statusData.progress ?? 0}%`
+        );
+
+        if (statusData.status === "completed") {
+          completed = true;
+          setRenderStatus("MP4 ready. Starting download...");
+          window.location.assign(startData.downloadUrl);
+          break;
+        }
+        if (statusData.status === "failed") {
+          throw new Error(statusData.error || "MP4 rendering failed.");
+        }
+      }
+
+      if (!completed) {
+        throw new Error("MP4 rendering is taking longer than expected. Please try again later.");
+      }
+    } catch (reason) {
+      setRenderError(reason instanceof Error ? reason.message : "Could not download captioned video.");
+      setRenderStatus("");
+    } finally {
+      setRenderBusy(false);
+      setCaptchaToken("");
+      if (widgetIdRef.current && window.turnstile) {
+        window.turnstile.reset(widgetIdRef.current);
+      }
+    }
+  }
+
   function download(kind: "srt" | "txt") {
     const content = kind === "srt"
       ? segments.map((s, i) => `${i + 1}\n${stamp(s.start)} --> ${stamp(s.end)}\n${s.text}`).join("\n\n")
@@ -278,7 +392,20 @@ export default function Home() {
       {segments.length > 0 && <section className="results">
         <div className="sectionHead"><div><h2>Your subtitles</h2><p>{segments.length} caption segments · You can edit each line.</p></div></div>
         {segments.map((s,i) => <div className="segment" key={i}><span>{stamp(s.start).slice(0,8)}</span><textarea value={s.text} onChange={e => setSegments(old => old.map((x,j) => j===i ? {...x,text:e.target.value} : x))}/></div>)}
-        <div className="downloads"><button onClick={() => download("srt")}><Download size={16}/> Download SRT</button><button onClick={() => download("txt")}><Download size={16}/> Download TXT</button></div>
+        <div className="downloads">
+          <button onClick={() => download("srt")}><Download size={16}/> Download SRT</button>
+          <button onClick={() => download("txt")}><Download size={16}/> Download TXT</button>
+          {isVideoFile && (
+            <button onClick={downloadCaptionedVideo} disabled={renderBusy || busy || !siteKey || !captchaToken}>
+              {renderBusy ? <><Loader2 className="spin" size={16}/> Rendering MP4...</> : <><Download size={16}/> Download Captioned Video (MP4)</>}
+            </button>
+          )}
+        </div>
+        {isVideoFile && !captchaToken && !renderBusy && (
+          <small>Complete the security check above to enable captioned MP4 download.</small>
+        )}
+        {renderStatus && <div className="progressWrap"><small>{renderStatus}</small></div>}
+        {renderError && <div className="error">{renderError}</div>}
       </section>}
       <footer><span>© 2026 CaptionMitra AI</span><span>Made for creators <FileVideo size={14}/></span></footer>
     </main>

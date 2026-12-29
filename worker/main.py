@@ -15,11 +15,12 @@ from threading import Lock, Thread
 import requests
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
 app = FastAPI(title="CaptionMitra Processing Worker")
-app.add_middleware(CORSMiddleware, allow_origins=["https://cerulean-tiramisu-4692ba.netlify.app"], allow_credentials=False, allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "X-Upload-Token"])
+app.add_middleware(CORSMiddleware, allow_origins=["https://cerulean-tiramisu-4692ba.netlify.app", "https://feature-direct-vps-upload--cerulean-tiramisu-4692ba.netlify.app"], allow_credentials=False, allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "X-Upload-Token"])
 DB_PATH = os.getenv("JOB_DB_PATH", "/data/jobs.sqlite3")
 MAX_BYTES = 200 * 1024 * 1024
 CHUNK_SECONDS = 600
@@ -36,6 +37,17 @@ def db():
         message TEXT NOT NULL, result TEXT, error TEXT, blob_url TEXT NOT NULL
     )""")
     conn.execute("CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, filename TEXT NOT NULL, content_type TEXT NOT NULL, expected_size INTEGER NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL, file_path TEXT)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS renders (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        progress INTEGER NOT NULL DEFAULT 0,
+        message TEXT NOT NULL,
+        error TEXT,
+        file_path TEXT,
+        download_token_hash TEXT,
+        created_at REAL NOT NULL,
+        expires_at REAL NOT NULL
+    )""")
     job_columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
     if "upload_id" not in job_columns:
         conn.execute("ALTER TABLE jobs ADD COLUMN upload_id TEXT")
@@ -99,6 +111,7 @@ def upload_cleanup_loop():
     while True:
         try:
             cleanup_expired_uploads()
+            cleanup_expired_renders()
         except Exception:
             pass
         time.sleep(300)
@@ -124,6 +137,17 @@ class UploadTicketRequest(BaseModel):
     expected_size: int = Field(gt=0, le=MAX_BYTES)
 
 
+class RenderSegment(BaseModel):
+    start: float = Field(ge=0, le=86400)
+    end: float = Field(gt=0, le=86400)
+    text: str = Field(max_length=2000)
+
+
+class RenderRequest(BaseModel):
+    upload_id: str
+    segments: list[RenderSegment] = Field(min_length=1, max_length=10000)
+
+
 def update_job(job_id, **values):
     allowed = {"status", "progress", "message", "result", "error"}
     values = {key: value for key, value in values.items() if key in allowed}
@@ -144,7 +168,7 @@ def translate_segments(client, segments, language):
     for start in range(0, len(segments), batch_size):
         batch = segments[start:start + batch_size]
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model="openai/gpt-oss-120b",
             response_format={"type": "json_object"},
             messages=[
                 {
@@ -178,11 +202,11 @@ def process_job(job_id, blob_url, cleanup_blob_url, filename, language, local_pa
     temp_dir = None
     final_status = "failed"
     try:
-        api_key = os.getenv("OPENAI_API_KEY")
+        api_key = os.getenv("GROQ_API_KEY")
         if not api_key:
-            raise RuntimeError("Worker is missing OPENAI_API_KEY.")
+            raise RuntimeError("Worker is missing GROQ_API_KEY.")
 
-        client = OpenAI(api_key=api_key)
+        client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
         temp_dir = tempfile.mkdtemp(prefix="captionmitra-")
         source = Path(local_path) if local_path else Path(temp_dir) / Path(filename).name
         if local_path:
@@ -234,7 +258,7 @@ def process_job(job_id, blob_url, cleanup_blob_url, filename, language, local_pa
             with chunk.open("rb") as audio:
                 transcription = client.audio.transcriptions.create(
                     file=audio,
-                    model="whisper-1",
+                    model="whisper-large-v3-turbo",
                     response_format="verbose_json",
                     timestamp_granularities=["segment"],
                 )
@@ -288,6 +312,270 @@ def process_job(job_id, blob_url, cleanup_blob_url, filename, language, local_pa
                 )
             except requests.RequestException:
                 pass
+
+
+
+def update_render(render_id, **values):
+    allowed = {"status", "progress", "message", "error", "file_path"}
+    values = {k: v for k, v in values.items() if k in allowed}
+    if not values:
+        return
+    columns = ", ".join(f"{k}=?" for k in values)
+    with lock, db() as conn:
+        conn.execute(
+            f"UPDATE renders SET {columns} WHERE id=?",
+            [*values.values(), render_id],
+        )
+
+
+def ass_timestamp(seconds):
+    centiseconds = max(0, int(round(seconds * 100)))
+    hours, remainder = divmod(centiseconds, 360000)
+    minutes, remainder = divmod(remainder, 6000)
+    whole_seconds, fraction = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{whole_seconds:02d}.{fraction:02d}"
+
+
+def ass_escape(value):
+    value = str(value).replace("\\", "\\\\")
+    value = value.replace("{", "\\{").replace("}", "\\}")
+    return value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", r"\N")
+
+
+def render_video(render_id, upload_id, source_path, segments):
+    temp_dir = None
+    final_status = "failed"
+    output_path = Path(os.getenv("RENDER_DIR", "/data/renders")) / f"{render_id}.mp4"
+
+    try:
+        update_render(render_id, status="rendering", progress=5,
+                      message="Preparing edited captions")
+
+        temp_dir = Path(tempfile.mkdtemp(prefix="captionmitra-render-"))
+        subtitle_path = temp_dir / "captions.ass"
+
+        lines = [
+            "[Script Info]",
+            "ScriptType: v4.00+",
+            "PlayResX: 1920",
+            "PlayResY: 1080",
+            "WrapStyle: 2",
+            "",
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+            "Style: Default,Arial,22,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,60,60,42,1",
+            "",
+            "[Events]",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        ]
+
+        total = len(segments)
+        for index, segment in enumerate(segments):
+            start = float(segment["start"])
+            end = float(segment["end"])
+            text = ass_escape(segment["text"])
+            if end <= start:
+                continue
+            lines.append(
+                f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},Default,,0,0,0,,{text}"
+            )
+            if index % 100 == 0:
+                update_render(
+                    render_id,
+                    progress=10 + int(index / max(total, 1) * 10),
+                    message=f"Preparing captions {index + 1} of {total}",
+                )
+
+        if len(lines) <= 10:
+            raise RuntimeError("No valid caption segments were supplied.")
+
+        subtitle_path.write_text("\ufeff" + "\n".join(lines), encoding="utf-8")
+        source = Path(source_path).resolve()
+        if not source.is_file() or source.stat().st_size > MAX_BYTES:
+            raise RuntimeError("Uploaded video is missing or exceeds the file limit.")
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if output_path.exists():
+            raise RuntimeError("Render output already exists.")
+
+        # Escape the temporary subtitle path for FFmpeg's filter syntax.
+        filter_path = str(subtitle_path).replace("\\", "\\\\")
+        filter_path = filter_path.replace(":", "\\:").replace("'", "\\'")
+        update_render(render_id, progress=25, message="Burning captions into video")
+
+        command = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(source),
+            "-vf", f"subtitles='{filter_path}'",
+            "-map", "0:v:0", "-map", "0:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            "-pix_fmt", "yuv420p",
+            str(output_path),
+        ]
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=3600
+        )
+        if completed.returncode != 0:
+            output_path.unlink(missing_ok=True)
+            raise RuntimeError("FFmpeg could not render this video. Please try another MP4 or MOV file.")
+
+        if not output_path.is_file() or output_path.stat().st_size == 0:
+            raise RuntimeError("The captioned video output is empty.")
+
+        with lock, db() as conn:
+            conn.execute(
+                "UPDATE renders SET status=?,progress=100,message=?,file_path=? WHERE id=?",
+                ("completed", "Captioned MP4 is ready", str(output_path), render_id),
+            )
+        final_status = "completed"
+
+    except Exception as error:
+        output_path.unlink(missing_ok=True)
+        update_render(render_id, status="failed", progress=100,
+                      message="Video rendering failed", error=str(error))
+    finally:
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        try:
+            Path(source_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            with lock, db() as conn:
+                conn.execute(
+                    "UPDATE uploads SET status=?,file_path=NULL WHERE id=? AND status=?",
+                    (final_status, upload_id, "rendering"),
+                )
+        except Exception:
+            pass
+
+
+def cleanup_expired_renders():
+    now = time.time()
+    render_dir = Path(os.getenv("RENDER_DIR", "/data/renders")).resolve()
+    with lock, db() as conn:
+        rows = conn.execute(
+            "SELECT id,file_path FROM renders WHERE expires_at<? AND status IN (?,?)",
+            (now, "completed", "failed"),
+        ).fetchall()
+        for row in rows:
+            if row["file_path"]:
+                try:
+                    candidate = Path(row["file_path"]).resolve()
+                    if candidate.parent == render_dir and candidate.name == row["id"] + ".mp4":
+                        candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            conn.execute("DELETE FROM renders WHERE id=?", (row["id"],))
+
+
+@app.post("/renders", status_code=202)
+def create_render(
+    payload: RenderRequest,
+    background_tasks: BackgroundTasks,
+    x_worker_key: str | None = Header(default=None),
+):
+    authorize(x_worker_key)
+
+    try:
+        upload_uuid = str(uuid.UUID(payload.upload_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload ID.")
+
+    for segment in payload.segments:
+        if not (float("-inf") < segment.start < float("inf")):
+            raise HTTPException(status_code=400, detail="Invalid caption start time.")
+        if not (float("-inf") < segment.end < float("inf")) or segment.end <= segment.start:
+            raise HTTPException(status_code=400, detail="Invalid caption end time.")
+
+    with lock, db() as conn:
+        row = conn.execute("SELECT * FROM uploads WHERE id=?", (upload_uuid,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Uploaded video not found.")
+        if row["status"] != "uploaded":
+            raise HTTPException(status_code=409, detail="Uploaded video is not available.")
+        if row["content_type"] not in ("video/mp4", "video/quicktime"):
+            raise HTTPException(status_code=415, detail="Only MP4 and MOV videos can be rendered.")
+        source_path = row["file_path"]
+        if not source_path:
+            raise HTTPException(status_code=404, detail="Uploaded video file is missing.")
+        upload_dir = Path(os.getenv("UPLOAD_DIR", "/data/uploads")).resolve()
+        resolved = Path(source_path).resolve()
+        if resolved.parent != upload_dir or resolved.name != upload_uuid + ".bin":
+            raise HTTPException(status_code=400, detail="Uploaded video path is invalid.")
+        if not resolved.is_file() or resolved.stat().st_size != row["expected_size"]:
+            raise HTTPException(status_code=400, detail="Uploaded video verification failed.")
+
+        changed = conn.execute(
+            "UPDATE uploads SET status=? WHERE id=? AND status=?",
+            ("rendering", upload_uuid, "uploaded"),
+        ).rowcount
+        if changed != 1:
+            raise HTTPException(status_code=409, detail="Uploaded video is already in use.")
+
+        render_id = str(uuid.uuid4())
+        download_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(download_token.encode()).hexdigest()
+        created_at = time.time()
+        expires_at = created_at + 3600
+
+        conn.execute(
+            """INSERT INTO renders
+            (id,status,progress,message,error,file_path,download_token_hash,created_at,expires_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            (render_id, "queued", 0, "Waiting to render video", None, None,
+             token_hash, created_at, expires_at),
+        )
+
+    background_tasks.add_task(
+        render_video, render_id, upload_uuid, str(resolved),
+        [segment.model_dump() for segment in payload.segments],
+    )
+    return {
+        "renderId": render_id,
+        "downloadToken": download_token,
+        "status": "queued",
+    }
+
+
+@app.get("/renders/{render_id}")
+def get_render(render_id: str, x_worker_key: str | None = Header(default=None)):
+    authorize(x_worker_key)
+    with db() as conn:
+        row = conn.execute("SELECT * FROM renders WHERE id=?", (render_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Render job not found.")
+    return {
+        "renderId": row["id"],
+        "status": row["status"],
+        "progress": row["progress"],
+        "message": row["message"],
+        "error": row["error"],
+    }
+
+
+@app.get("/renders/{render_id}/download")
+def download_render(render_id: str, token: str):
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    with db() as conn:
+        row = conn.execute("SELECT * FROM renders WHERE id=?", (render_id,)).fetchone()
+    if row is None or row["expires_at"] < time.time():
+        raise HTTPException(status_code=404, detail="Download link has expired.")
+    if not secrets.compare_digest(row["download_token_hash"] or "", token_hash):
+        raise HTTPException(status_code=403, detail="Invalid download token.")
+    if row["status"] != "completed" or not row["file_path"]:
+        raise HTTPException(status_code=409, detail="Captioned video is not ready.")
+    render_dir = Path(os.getenv("RENDER_DIR", "/data/renders")).resolve()
+    output = Path(row["file_path"]).resolve()
+    if output.parent != render_dir or output.name != render_id + ".mp4" or not output.is_file():
+        raise HTTPException(status_code=404, detail="Rendered video file is unavailable.")
+    return FileResponse(
+        str(output),
+        media_type="video/mp4",
+        filename="captionmitra-captioned.mp4",
+    )
 
 
 def authorize(provided):
@@ -402,7 +690,7 @@ def create_job(
     x_worker_key: str | None = Header(default=None),
 ):
     authorize(x_worker_key)
-    if not os.getenv("OPENAI_API_KEY"):
+    if not os.getenv("GROQ_API_KEY"):
         raise HTTPException(status_code=503, detail="Worker environment is incomplete.")
 
     has_upload_id = bool(payload.upload_id)
