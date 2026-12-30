@@ -7,7 +7,13 @@ export async function POST(request: Request) {
   try {
     const body = await request.json() as {
       uploadId?: string;
-      segments?: { start: number; end: number; text: string }[];
+      segments?: {
+        start: number;
+        end: number;
+        text: string;
+        words?: { start: number; end: number; text: string }[];
+        source_words?: { start: number; end: number; text: string }[];
+      }[];
     };
 
     const uploadId = String(body.uploadId || "").trim();

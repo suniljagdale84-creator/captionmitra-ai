@@ -137,10 +137,18 @@ class UploadTicketRequest(BaseModel):
     expected_size: int = Field(gt=0, le=MAX_BYTES)
 
 
+class RenderWord(BaseModel):
+    start: float = Field(ge=0, le=86400)
+    end: float = Field(gt=0, le=86400)
+    text: str = Field(max_length=200)
+
+
 class RenderSegment(BaseModel):
     start: float = Field(ge=0, le=86400)
     end: float = Field(gt=0, le=86400)
     text: str = Field(max_length=2000)
+    words: list[RenderWord] = Field(default_factory=list, max_length=3000)
+    source_words: list[RenderWord] = Field(default_factory=list, max_length=3000)
 
 
 class RenderRequest(BaseModel):
@@ -160,6 +168,23 @@ def update_job(job_id, **values):
             [*values.values(), job_id],
         )
         conn.commit()
+
+
+def build_word_timings(text, start, end):
+    import re
+    tokens = re.findall(r"\S+", str(text).strip())
+    if not tokens or end <= start:
+        return []
+    weights = [max(1, len(token)) for token in tokens]
+    total = sum(weights)
+    duration = end - start
+    words = []
+    cursor = start
+    for index, (token, weight) in enumerate(zip(tokens, weights)):
+        word_end = end if index == len(tokens) - 1 else cursor + duration * weight / total
+        words.append({"start": round(cursor, 3), "end": round(word_end, 3), "text": token})
+        cursor = word_end
+    return words
 
 
 def translate_segments(client, segments, language):
@@ -190,10 +215,15 @@ def translate_segments(client, segments, language):
         items = payload.get("segments", [])
         for index, original in enumerate(batch):
             text = items[index].get("text") if index < len(items) else None
+            final_text = text or original["text"]
             translated.append({
                 "start": original["start"],
                 "end": original["end"],
-                "text": text or original["text"],
+                "text": final_text,
+                "words": build_word_timings(
+                    final_text, original["start"], original["end"]
+                ),
+                "source_words": original.get("source_words", []),
             })
     return translated
 
@@ -260,14 +290,28 @@ def process_job(job_id, blob_url, cleanup_blob_url, filename, language, local_pa
                     file=audio,
                     model="whisper-large-v3-turbo",
                     response_format="verbose_json",
-                    timestamp_granularities=["segment"],
+                    timestamp_granularities=["word", "segment"],
                 )
             offset = index * CHUNK_SECONDS
+            transcription_words = getattr(transcription, "words", []) or []
             for segment in getattr(transcription, "segments", []) or []:
+                segment_start = float(segment.start) + offset
+                segment_end = float(segment.end) + offset
+                source_words = []
+                for word in transcription_words:
+                    word_start = float(word.start)
+                    word_end = float(word.end)
+                    if word_end > float(segment.start) and word_start < float(segment.end):
+                        source_words.append({
+                            "start": round(word_start + offset, 3),
+                            "end": round(word_end + offset, 3),
+                            "text": str(word.word).strip(),
+                        })
                 all_segments.append({
-                    "start": float(segment.start) + offset,
-                    "end": float(segment.end) + offset,
+                    "start": segment_start,
+                    "end": segment_end,
                     "text": str(segment.text).strip(),
+                    "source_words": source_words,
                 })
 
         if not all_segments:
@@ -371,7 +415,7 @@ def render_video(render_id, upload_id, source_path, segments):
             "",
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            "Style: Default,Noto Sans Devanagari,50,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,180,180,42,1",
+            f"Style: Default,Noto Sans Devanagari,{max(44, min(68, round(video_height * 0.06)))},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,180,180,42,1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -381,12 +425,44 @@ def render_video(render_id, upload_id, source_path, segments):
         for index, segment in enumerate(segments):
             start = float(segment["start"])
             end = float(segment["end"])
-            text = ass_escape(segment["text"])
-            if end <= start:
+            raw_text = str(segment["text"]).strip()
+            tokens = raw_text.split()
+            if end <= start or not tokens:
                 continue
-            lines.append(
-                f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},Default,,0,0,0,,{text}"
+
+            timings = segment.get("words") or []
+            valid_timings = (
+                len(timings) == len(tokens)
+                and all(
+                    str(item.get("text", "")).strip() == token
+                    and float(item.get("end", 0)) > float(item.get("start", 0))
+                    for item, token in zip(timings, tokens)
+                )
             )
+            if not valid_timings:
+                timings = build_word_timings(raw_text, start, end)
+
+            for word_index, timing in enumerate(timings):
+                word_start = max(start, float(timing["start"]))
+                word_end = min(end, float(timing["end"]))
+                if word_end <= word_start:
+                    continue
+
+                rendered_tokens = []
+                for token_index, token in enumerate(tokens):
+                    escaped = ass_escape(token)
+                    if token_index == word_index:
+                        rendered_tokens.append(
+                            r"{\b1\c&H0000D7FF&}" + escaped +
+                            r"{\b0\c&H00FFFFFF&}"
+                        )
+                    else:
+                        rendered_tokens.append(escaped)
+
+                highlighted_line = " ".join(rendered_tokens)
+                lines.append(
+                    f"Dialogue: 0,{ass_timestamp(word_start)},{ass_timestamp(word_end)},Default,,0,0,0,,{highlighted_line}"
+                )
             if index % 100 == 0:
                 update_render(
                     render_id,

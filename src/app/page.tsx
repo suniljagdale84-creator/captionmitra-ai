@@ -3,7 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { UploadCloud, Captions, Languages, Download, Sparkles, Loader2, FileVideo, CheckCircle2 } from "lucide-react";
 
-type Segment = { start: number; end: number; text: string };
+type WordTiming = { start: number; end: number; text: string };
+type Segment = {
+  start: number;
+  end: number;
+  text: string;
+  words?: WordTiming[];
+  source_words?: WordTiming[];
+};
 type TurnstileOptions = {
   sitekey: string;
   theme?: "dark" | "light";
