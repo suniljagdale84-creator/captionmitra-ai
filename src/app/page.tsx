@@ -38,6 +38,19 @@ function stamp(seconds: number) {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(milli).padStart(3, "0")}`;
 }
 
+
+async function readApiJson(response: Response, stage: string): Promise<any> {
+  const body = await response.text();
+  try {
+    return JSON.parse(body);
+  } catch {
+    const preview = body.slice(0, 160).replace(/\s+/g, " ");
+    throw new Error(
+      `${stage} returned non-JSON (HTTP ${response.status}): ${preview || "(empty response)"}`
+    );
+  }
+}
+
 export default function Home() {
   const [file, setFile] = useState<File | null>(null);
   const [language, setLanguage] = useState("Hindi");
@@ -65,7 +78,7 @@ export default function Home() {
   useEffect(() => {
     fetch("/api/upload", { cache: "no-store" })
       .then(async response => {
-        const data = await response.json();
+        const data = await readApiJson(response, "CAPTCHA setup");
         if (!response.ok) throw new Error(data.error || "CAPTCHA setup is unavailable.");
         setSiteKey(data.siteKey);
       })
@@ -172,7 +185,7 @@ export default function Home() {
           turnstileToken: captchaToken,
         }),
       });
-      const ticketData = await ticketResponse.json();
+      const ticketData = await readApiJson(ticketResponse, "Upload authorization");
       if (!ticketResponse.ok || !ticketData.uploadId || !ticketData.uploadToken || !ticketData.uploadUrl) {
         const diagnostic = ticketData.diagnostic;
         const detail = diagnostic
@@ -212,7 +225,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ uploadId: ticketData.uploadId, filename: file.name, language }),
       });
-      const startData = await startResponse.json();
+      const startData = await readApiJson(startResponse, "Caption processing start");
       if (!startResponse.ok) {
         throw new Error(startData.error || "Could not start caption processing.");
       }
@@ -220,7 +233,7 @@ export default function Home() {
       for (let attempt = 0; attempt < 600; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
         const statusResponse = await fetch(`/api/captions/${encodeURIComponent(startData.jobId)}`, { cache: "no-store" });
-        const statusData = await statusResponse.json();
+        const statusData = await readApiJson(statusResponse, "Caption processing status");
         if (!statusResponse.ok) throw new Error(statusData.error || "Could not check processing status.");
 
         setProgress(50 + Math.round((statusData.progress || 0) / 2));

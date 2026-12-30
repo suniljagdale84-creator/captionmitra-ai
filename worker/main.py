@@ -354,16 +354,24 @@ def render_video(render_id, upload_id, source_path, segments):
         temp_dir = Path(tempfile.mkdtemp(prefix="captionmitra-render-"))
         subtitle_path = temp_dir / "captions.ass"
 
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0",
+             str(source_path)],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        video_width, video_height = map(int, probe.stdout.strip().split("x"))
+
         lines = [
             "[Script Info]",
             "ScriptType: v4.00+",
-            "PlayResX: 1920",
-            "PlayResY: 1080",
-            "WrapStyle: 2",
+            f"PlayResX: {video_width}",
+            f"PlayResY: {video_height}",
+            "WrapStyle: 0",
             "",
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            "Style: Default,Noto Sans Devanagari,26,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,60,60,42,1",
+            "Style: Default,Noto Sans Devanagari,50,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,180,180,42,1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
