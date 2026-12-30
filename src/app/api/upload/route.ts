@@ -19,8 +19,18 @@ async function verifyTurnstile(token: string, request: Request) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ secret, response: token, remoteip: ip }),
   });
+  const responseBody = await response.text();
+  let result: { success?: boolean };
+  try {
+    result = JSON.parse(responseBody);
+  } catch {
+    const preview = responseBody.slice(0, 160).replace(/\s+/g, " ");
+    throw new Error(
+      `Turnstile verification returned non-JSON (HTTP ${response.status}): ${preview || "(empty response)"}`
+    );
+  }
   if (!response.ok) return false;
-  return ((await response.json()) as { success?: boolean }).success === true;
+  return result.success === true;
 }
 
 export async function GET() {
