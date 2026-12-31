@@ -442,19 +442,31 @@ def render_video(render_id, upload_id, source_path, segments):
             if not valid_timings:
                 timings = build_word_timings(raw_text, start, end)
 
+            # Whisper word intervals can overlap slightly. Each event draws
+            # the complete subtitle line, so overlapping events duplicate
+            # glyphs. Preserve word starts while capping each event at the
+            # next word start to ensure only one full-line event is visible.
+            normalized = []
             for word_index, timing in enumerate(timings):
                 word_start = max(start, float(timing["start"]))
                 word_end = min(end, float(timing["end"]))
+                if word_index + 1 < len(timings):
+                    next_start = max(start, float(timings[word_index + 1]["start"]))
+                    word_end = min(word_end, next_start)
+                if normalized:
+                    word_start = max(word_start, normalized[-1][1])
                 if word_end <= word_start:
                     continue
+                normalized.append((word_start, word_end, word_index))
 
+            for word_start, word_end, word_index in normalized:
                 rendered_tokens = []
                 for token_index, token in enumerate(tokens):
                     escaped = ass_escape(token)
                     if token_index == word_index:
                         rendered_tokens.append(
-                            r"{\b1\c&H0000D7FF&}" + escaped +
-                            r"{\b0\c&H00FFFFFF&}"
+                            r"{\\b1\\c&H0000D7FF&}" + escaped +
+                            r"{\\b0\\c&H00FFFFFF&}"
                         )
                     else:
                         rendered_tokens.append(escaped)
