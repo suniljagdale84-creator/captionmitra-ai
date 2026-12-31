@@ -465,8 +465,8 @@ def render_video(render_id, upload_id, source_path, segments):
                     escaped = ass_escape(token)
                     if token_index == word_index:
                         rendered_tokens.append(
-                            r"{\\b1\\c&H0000D7FF&}" + escaped +
-                            r"{\\b0\\c&H00FFFFFF&}"
+                            r"{\b1\c&H0000D7FF&}" + escaped +
+                            r"{\b0\c&H00FFFFFF&}"
                         )
                     else:
                         rendered_tokens.append(escaped)
